@@ -1,0 +1,99 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ibkr}
+      POSTGRES_USER: ${POSTGRES_USER:-ibkr}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+    ports:
+        - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ibkr-connection-test:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
+      IBKR_PORT: ${IBKR_PORT:-7496}
+      IBKR_CLIENT_ID: ${IBKR_CLIENT_ID:-101}
+      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
+      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
+      IBKR_DB_HOST: postgres
+      IBKR_DB_PORT: 5432
+      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
+      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
+      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+
+  option-skew-hourly:
+    build: .
+    profiles:
+      - skew-hourly
+    command: ["python", "option_quote_collector.py", "--hourly"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
+      IBKR_PORT: ${IBKR_PORT:-7496}
+      IBKR_CLIENT_ID: ${IBKR_HOURLY_CLIENT_ID:-102}
+      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
+      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
+      IBKR_DB_HOST: postgres
+      IBKR_DB_PORT: 5432
+      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
+      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
+      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+
+  watchlist-daily:
+    build: .
+    profiles:
+      - watchlist-daily
+    command: ["python", "daily_watchlist_collector.py", "--daily"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
+      IBKR_PORT: ${IBKR_PORT:-7496}
+      IBKR_CLIENT_ID: ${IBKR_DAILY_CLIENT_ID:-103}
+      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
+      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
+      IBKR_DB_HOST: postgres
+      IBKR_DB_PORT: 5432
+      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
+      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
+      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+      IBKR_WATCHLIST_EXTRA: ${IBKR_WATCHLIST_EXTRA:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
+
+  market-brief:
+    build: .
+    command: ["python", "market_brief.py"]
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  postgres-data:

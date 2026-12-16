@@ -1,0 +1,767 @@
+import argparse
+import csv
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.platypus import (
+    Image,
+    KeepTogether,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+ET = ZoneInfo("America/New_York")
+CORE_SYMBOLS = ("SPY", "QQQ", "IWM", "SOXX", "AVGO", "FCX", "NTR")
+CHARTS = (
+    "liquidity_snapshot.png",
+    "vol_breadth_tracker.png",
+    "watchlist_liquidity_drain_snapshot.png",
+    "skew_benchmarks.png",
+    "standalone_skew.png",
+    "term_structure.png",
+    "skew_trends.png",
+)
+
+NAVY = colors.HexColor("#142b47")
+BLUE = colors.HexColor("#1f5f99")
+PALE = colors.HexColor("#edf3f8")
+MUTED = colors.HexColor("#566575")
+BORDER = colors.HexColor("#b7c4d1")
+
+
+def parse_date(value):
+    try:
+        return date.fromisoformat(value[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def read_csv(path):
+    if not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        return list(csv.DictReader(source))
+
+
+def latest_trade_date(rows, field="trade_date"):
+    dated = [(parse_date(row.get(field)), row) for row in rows]
+    valid = [(day, row) for day, row in dated if day is not None]
+    if not valid:
+        return None, []
+    latest = max(day for day, _ in valid)
+    return latest, [row for day, row in valid if day == latest]
+
+
+def parse_timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def latest_capture(rows):
+    parsed = []
+    for row in rows:
+        stamp = parse_timestamp(row.get("captured_at_utc"))
+        if stamp:
+            parsed.append((stamp, row))
+    if not parsed:
+        return None, []
+    newest = max(stamp for stamp, _ in parsed)
+    parsed.sort(key=lambda item: item[0])
+    selected = []
+    boundary = newest
+    for stamp, row in reversed(parsed):
+        if boundary - stamp > timedelta(minutes=2):
+            break
+        selected.append(row)
+        boundary = stamp
+    selected.reverse()
+    return newest, selected
+
+
+def number(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if result == result and abs(result) != float("inf") else None
+
+
+def fmt(value, suffix="", digits=2):
+    parsed = number(value)
+    if parsed is None:
+        return "—"
+    formatted = f"{parsed:.{digits}f}"
+    if suffix == "$":
+        return f"${formatted}"
+    return f"{formatted}{suffix}"
+
+
+def pct(value, digits=1):
+    parsed = number(value)
+    if parsed is None:
+        return "—"
+    return f"{parsed:+.{digits}f}%"
+
+
+def percent_value(value, digits=1):
+    parsed = number(value)
+    if parsed is None:
+        return "—"
+    return f"{parsed:.{digits}f}%"
+
+
+def build_styles():
+    styles = getSampleStyleSheet()
+    styles.add(
+        ParagraphStyle(
+            name="BriefTitle",
+            parent=styles["Title"],
+            fontName="Helvetica-Bold",
+            fontSize=22,
+            leading=26,
+            textColor=NAVY,
+            alignment=TA_CENTER,
+            spaceAfter=8,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="Section",
+            parent=styles["Heading2"],
+            fontName="Helvetica-Bold",
+            fontSize=14,
+            leading=17,
+            textColor=BLUE,
+            spaceBefore=10,
+            spaceAfter=5,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="Small",
+            parent=styles["BodyText"],
+            fontSize=8,
+            leading=10,
+            textColor=MUTED,
+            spaceAfter=4,
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="Cell",
+            parent=styles["BodyText"],
+            fontSize=8,
+            leading=10,
+            wordWrap="CJK",
+        )
+    )
+    styles.add(
+        ParagraphStyle(
+            name="CellSmall",
+            parent=styles["Cell"],
+            fontSize=7,
+            leading=8,
+        )
+    )
+    return styles
+
+
+def paragraph_cell(text, style):
+    safe = str(text if text not in (None, "") else "—")
+    safe = safe.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return Paragraph(safe, style)
+
+
+def make_table(rows, widths, styles, small=False):
+    cell_style = styles["CellSmall" if small else "Cell"]
+    table_rows = [
+        [paragraph_cell(cell, cell_style) for cell in row]
+        for row in rows
+    ]
+    table = Table(
+        table_rows,
+        colWidths=[width * inch for width in widths],
+        repeatRows=1,
+        hAlign="LEFT",
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.35, BORDER),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE]),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    return table
+
+
+def market_rows(data_dir, symbols=CORE_SYMBOLS):
+    rows = read_csv(data_dir / "watchlist_daily.csv")
+    latest_day, daily = latest_trade_date(rows)
+    by_symbol = {}
+    for row in daily:
+        by_symbol[row.get("symbol")] = row
+    result = []
+    for symbol in symbols:
+        row = by_symbol.get(symbol)
+        if not row:
+            continue
+        spot = number(row.get("spot"))
+        sma_200 = number(row.get("sma_200"))
+        distance_200d = (
+            f"{(spot / sma_200 - 1) * 100:+.1f}%"
+            if spot is not None and sma_200 is not None and sma_200 > 0
+            else "—"
+        )
+        result.append(
+            [
+                symbol,
+                fmt(row.get("spot"), "$"),
+                pct(row.get("daily_change_pct")),
+                pct(row.get("distance_ma20_pct")),
+                pct(row.get("distance_ma50_pct")),
+                distance_200d,
+                row.get("liquidity_stress_flag") or "—",
+            ]
+        )
+    return latest_day, result
+
+
+def breadth_rows(data_dir):
+    rows = read_csv(data_dir / "breadth_daily_summary.csv")
+    latest_day, daily = latest_trade_date(rows)
+    if not daily:
+        return latest_day, None
+    row = daily[-1]
+    return latest_day, [
+        row.get("member_count") or "—",
+        percent_value(row.get("pct_above_200dma")),
+        row.get("above_200dma_coverage") or "—",
+        percent_value(row.get("pct_near_1y_iv_high")),
+        percent_value(row.get("pct_near_1y_iv_low")),
+        row.get("status") or "—",
+    ]
+
+
+def liquidity_rows(data_dir):
+    rows = read_csv(data_dir / "liquidity_stress_daily.csv")
+    latest_day, daily = latest_trade_date(rows)
+    if not daily:
+        return latest_day, None
+    row = daily[-1]
+    return latest_day, [
+        row.get("stress_signal_count") or "—",
+        row.get("liquidity_stress_flag") or "—",
+        row.get("credit_vs_equity_tone") or "—",
+        row.get("rates_duration_tone") or "—",
+        row.get("dollar_funding_tone") or "—",
+        fmt(row.get("median_watchlist_spread_pct"), "%"),
+    ]
+
+
+def option_rows_from_rows(rows, report_day, symbols=CORE_SYMBOLS):
+    by_symbol = {}
+    for symbol in symbols:
+        symbol_rows = [row for row in rows if row.get("symbol") == symbol]
+        captured_at, snapshot = latest_capture(symbol_rows)
+        if not captured_at:
+            by_symbol[symbol] = [
+                symbol,
+                "—",
+                "—",
+                "—",
+                "—",
+                "—",
+                "—",
+                "—",
+                "no local chain rows",
+            ]
+            continue
+        underlyings = [number(row.get("underlying_price")) for row in snapshot]
+        underlyings = [value for value in underlyings if value is not None]
+        spot = underlyings[-1] if underlyings else None
+        valid_expiries = sorted(
+            {
+                row.get("expiration")
+                for row in snapshot
+                if row.get("expiration")
+                and (parse_date(row.get("expiration")) or date.min) >= report_day
+            }
+        )
+        if not valid_expiries:
+            by_symbol[symbol] = [
+                symbol,
+                fmt(spot, "$"),
+                "—",
+                "—",
+                "—",
+                "—",
+                "—",
+                captured_at.astimezone(ET).strftime("%b %d %H:%M"),
+                "expired chain",
+            ]
+            continue
+
+        expiry = valid_expiries[0]
+        expiry_rows = [row for row in snapshot if row.get("expiration") == expiry]
+        strikes = sorted(
+            {
+                number(row.get("strike"))
+                for row in expiry_rows
+                if number(row.get("strike")) is not None
+            }
+        )
+        if not strikes or spot is None:
+            by_symbol[symbol] = [
+                symbol,
+                fmt(spot, "$"),
+                expiry,
+                "—",
+                "—",
+                "—",
+                "—",
+                captured_at.astimezone(ET).strftime("%b %d %H:%M"),
+                "incomplete chain",
+            ]
+            continue
+        strike = min(strikes, key=lambda value: abs(value - spot))
+        atm = [row for row in expiry_rows if number(row.get("strike")) == strike]
+        ivs = [
+            number(row.get("quote_implied_volatility"))
+            or number(row.get("model_implied_volatility"))
+            for row in atm
+        ]
+        ivs = [value for value in ivs if value is not None]
+        atm_iv = sum(ivs) / len(ivs) if ivs else None
+
+        option_mids = {}
+        for row in atm:
+            bid = number(row.get("bid"))
+            ask = number(row.get("ask"))
+            if bid is not None and ask is not None and ask >= bid:
+                option_mids[row.get("right")] = (bid + ask) / 2
+        straddle = (
+            option_mids["C"] + option_mids["P"]
+            if "C" in option_mids and "P" in option_mids
+            else None
+        )
+        implied_move = (
+            f"{straddle / spot * 100:.1f}%"
+            if straddle is not None and spot
+            else "—"
+        )
+        quote_count = sum(
+            1 for row in expiry_rows
+            if number(row.get("bid")) is not None and number(row.get("ask")) is not None
+        )
+        market_data_types = {
+            row.get("market_data_type") for row in atm if row.get("market_data_type")
+        }
+        data_type_labels = {
+            "1": "live",
+            "2": "frozen",
+            "3": "delayed",
+            "4": "delayed/frozen",
+        }
+        if straddle is not None and len(market_data_types) == 1:
+            data_type = next(iter(market_data_types))
+            quote_note = f"{data_type_labels.get(data_type, 'unknown')} ATM pair"
+        elif straddle is not None:
+            quote_note = "ATM pair; data type unknown"
+        else:
+            quote_note = (
+                f"ATM unquoted; {quote_count} contracts quoted"
+                if quote_count
+                else "ATM unquoted; no quotes"
+            )
+            if len(market_data_types) == 1:
+                data_type = next(iter(market_data_types))
+                label = data_type_labels.get(data_type)
+                if label:
+                    quote_note += f" ({label} feed)"
+        age_days = (report_day - captured_at.astimezone(ET).date()).days
+        if age_days > 0:
+            quote_note += f"; {age_days}d old"
+        by_symbol[symbol] = [
+            symbol,
+            fmt(spot, "$"),
+            expiry,
+            fmt(strike, "$"),
+            f"{atm_iv * 100:.1f}%" if atm_iv is not None else "—",
+            fmt(straddle, "$"),
+            implied_move,
+            captured_at.astimezone(ET).strftime("%b %d %H:%M"),
+            quote_note,
+        ]
+    return [by_symbol[symbol] for symbol in symbols if symbol in by_symbol]
+
+
+def upcoming_catalysts(data_dir, report_day):
+    rows = read_csv(data_dir / "catalysts.csv")
+    result = []
+    for row in rows:
+        event_day = parse_date(row.get("event_date"))
+        if event_day is None or event_day < report_day:
+            continue
+        result.append((event_day, row))
+    result.sort(key=lambda pair: (pair[0], pair[1].get("ticker", "")))
+    return [
+        [
+            day.isoformat(),
+            row.get("ticker") or row.get("asset") or "—",
+            row.get("sector") or "—",
+            row.get("catalyst_type") or "—",
+            row.get("timing") or "—",
+            row.get("source_status") or "unverified",
+            row.get("source") or "—",
+            row.get("notes") or "—",
+        ]
+        for day, row in result
+    ]
+
+
+def data_status(data_dir, report_day):
+    sources = (
+        ("watchlist_daily.csv", "watchlist_daily.csv"),
+        ("breadth_daily_summary.csv", "breadth_daily_summary.csv"),
+        ("liquidity_stress_daily.csv", "liquidity_stress_daily.csv"),
+        ("skew_history.csv", "skew_history.csv"),
+        ("catalysts.csv", "catalysts.csv"),
+    )
+    status = []
+    for label, filename in sources:
+        path = data_dir / filename
+        if not path.exists():
+            status.append(f"{label}: missing")
+            continue
+        rows = read_csv(path)
+        if filename == "skew_history.csv":
+            latest, _ = latest_capture(rows)
+            latest_day = latest.astimezone(ET).date() if latest else None
+        elif filename == "catalysts.csv":
+            status.append(f"{label}: {len(rows)} rows; event dates remain source-qualified")
+            continue
+        else:
+            latest_day, _ = latest_trade_date(rows)
+        if latest_day is None:
+            status.append(f"{label}: no dated rows")
+        else:
+            age = (report_day - latest_day).days
+            suffix = "current date" if age == 0 else f"{age} calendar day(s) old"
+            status.append(f"{label}: latest {latest_day.isoformat()} ({suffix})")
+    return status
+
+
+def draw_page(canvas, doc):
+    canvas.saveState()
+    width, height = letter
+    canvas.setFillColor(NAVY)
+    canvas.rect(0, height - 0.34 * inch, width, 0.34 * inch, fill=1, stroke=0)
+    canvas.setFillColor(colors.white)
+    canvas.setFont("Helvetica-Bold", 8)
+    canvas.drawString(0.55 * inch, height - 0.22 * inch, "DAILY MARKET & OPTIONS BRIEF")
+    canvas.setStrokeColor(BORDER)
+    canvas.line(0.55 * inch, 0.48 * inch, width - 0.55 * inch, 0.48 * inch)
+    canvas.setFillColor(MUTED)
+    canvas.setFont("Helvetica", 7)
+    canvas.drawString(
+        0.55 * inch,
+        0.32 * inch,
+        "Decision support only | Verify live prices, event dates, and contract liquidity",
+    )
+    canvas.drawRightString(width - 0.55 * inch, 0.32 * inch, str(doc.page))
+    canvas.restoreState()
+
+
+def build_report(data_dir, output, report_day=None):
+    report_day = report_day or datetime.now(ET).date()
+    styles = build_styles()
+    catalyst_source_rows = read_csv(data_dir / "catalysts.csv")
+    option_source_rows = read_csv(data_dir / "skew_history.csv")
+    option_symbols_today = set()
+    for row in option_source_rows:
+        stamp = parse_timestamp(row.get("captured_at_utc"))
+        symbol = row.get("symbol", "").strip().upper()
+        if stamp and symbol and stamp.astimezone(ET).date() == report_day:
+            option_symbols_today.add(symbol)
+    symbols = tuple(
+        dict.fromkeys(
+            [
+                *CORE_SYMBOLS,
+                *(
+                    row.get("ticker", "").strip().upper()
+                    for row in catalyst_source_rows
+                    if row.get("ticker", "").strip()
+                ),
+                *sorted(option_symbols_today),
+            ]
+        )
+    )
+    story = [
+        Spacer(1, 12),
+        Paragraph(f"Market view | {report_day:%A, %B %d, %Y}", styles["BriefTitle"]),
+        Paragraph(
+            "Local CSV snapshot, option positioning, and source-qualified catalysts",
+            styles["Small"],
+        ),
+        Spacer(1, 8),
+    ]
+
+    latest_day, markets = market_rows(data_dir, symbols=symbols)
+    story.append(Paragraph("Market and technical snapshot", styles["Section"]))
+    if markets:
+        story.append(
+            make_table(
+                [                ["Asset", "Spot", "Day", "vs 20D", "vs 50D", "vs 200D", "Stress"], *markets],
+                [0.55, 0.66, 0.55, 0.62, 0.62, 0.75, 0.62],
+                styles,
+            )
+        )
+        story.append(
+            Paragraph(
+                f"Watchlist snapshot date: {latest_day or 'not available'}. "
+                "Distances and daily changes are descriptive; they are not signals by themselves.",
+                styles["Small"],
+            )
+        )
+    else:
+        story.append(Paragraph("No dated watchlist rows were available.", styles["Small"]))
+
+    latest_breadth, breadth = breadth_rows(data_dir)
+    story.append(Paragraph("Breadth and liquidity context", styles["Section"]))
+    if breadth:
+        story.append(
+            make_table(
+                [[
+                    "Breadth date",
+                    "Members",
+                    ">200D",
+                    "Coverage",
+                    "Near IV H",
+                    "Near IV L",
+                    "Status",
+                ], [str(latest_breadth), *breadth]],
+                [0.85, 0.55, 0.65, 0.65, 0.65, 0.65, 0.72],
+                styles,
+                small=True,
+            )
+        )
+    else:
+        story.append(Paragraph("No dated breadth summary is available.", styles["Small"]))
+
+    latest_liquidity, liquidity = liquidity_rows(data_dir)
+    if liquidity:
+        story.append(Spacer(1, 4))
+        story.append(
+            make_table(
+                [[
+                    "Liquidity date",
+                    "Signals",
+                    "Composite",
+                    "Credit/equity",
+                    "Rates",
+                    "Dollar",
+                    "Med spread",
+                ], [str(latest_liquidity), *liquidity]],
+                [0.85, 0.48, 0.65, 0.8, 0.55, 0.55, 0.75],
+                styles,
+                small=True,
+            )
+        )
+    story.append(
+        Paragraph(
+            "The liquidity composite is a thresholded market-price/volatility/spread proxy, "
+            "not a direct measure of Treasury or Federal Reserve flows.",
+            styles["Small"],
+        )
+    )
+
+    story.append(Paragraph("Options positioning and quote quality", styles["Section"]))
+    options = option_rows_from_rows(option_source_rows, report_day, symbols=symbols)
+    if options:
+        story.append(
+            make_table(
+                [[
+                    "Asset",
+                    "Spot",
+                    "Exp",
+                    "K",
+                    "ATM IV",
+                    "Straddle",
+                    "Move¹",
+                    "Time ET",
+                    "Quote status",
+                ], *options],
+                [0.5, 0.6, 0.66, 0.55, 0.54, 0.7, 0.52, 0.88, 1.35],
+                styles,
+                small=True,
+            )
+        )
+    else:
+        story.append(Paragraph("No option-chain rows were available.", styles["Small"]))
+    story.append(
+        Paragraph(
+            "ATM IV prefers quoted IV and falls back to the model IV. Straddle mid is shown "
+            "only when the nearest-ATM call and put both have bid/ask quotes; Move is that "
+            "straddle divided by spot. Stale/model-only values are "
+            "context, not executable prices. Check skew_daily_summary.csv charts and raw "
+            "quotes before inferring positioning.",
+            styles["Small"],
+        )
+    )
+
+    story.append(Paragraph("Upcoming catalysts", styles["Section"]))
+    catalysts = upcoming_catalysts(data_dir, report_day)
+    if catalysts:
+        story.append(
+            make_table(
+                [[
+                    "Date",
+                    "Ticker",
+                    "Sector",
+                    "Catalyst",
+                    "Timing",
+                    "Status",
+                    "Source",
+                    "Notes",
+                ], *catalysts],
+                [0.58, 0.48, 0.62, 0.88, 0.48, 0.62, 0.82, 0.9],
+                styles,
+                small=True,
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "No upcoming catalyst rows found in data/catalysts.csv. Refresh the shared "
+                "Gemini reports and record relevant events with their source/status before "
+                "using this section.",
+                styles["Small"],
+            )
+        )
+
+    story.append(
+        KeepTogether(
+            [
+                Paragraph("Conditional decision framework", styles["Section"]),
+                Paragraph(
+                    "Before considering a directional setup, compare the live price with its "
+                    "20/50/200-day context and confirm whether market breadth and "
+                    "credit/rates/dollar proxies agree. For volatility trades, compare a fresh "
+                    "ATM implied move with independently checked realized moves and inspect "
+                    "spreads/open interest. If the trigger is absent, data is stale, or risk "
+                    "cannot be capped, the default is to wait. This report does not emit orders, "
+                    "position sizes, or guaranteed probabilities.",
+                    styles["BodyText"],
+                ),
+            ]
+        )
+    )
+    story.append(Spacer(1, 8))
+    story.append(Paragraph("Data freshness and caveats", styles["Section"]))
+    for line in data_status(data_dir, report_day):
+        story.append(Paragraph(f"• {line}", styles["Small"]))
+    story.append(
+        Paragraph(
+            "Catalyst timing comes from data/catalysts.csv and should remain labeled "
+            "verified or unverified. Missing values are intentionally shown as dashes, "
+            "not interpreted as zero.",
+            styles["Small"],
+        )
+    )
+
+    available_charts = [
+        data_dir / filename for filename in CHARTS if (data_dir / filename).exists()
+    ]
+    if available_charts:
+        story.append(PageBreak())
+        story.append(Paragraph("Chart appendix", styles["Section"]))
+        for index, chart_path in enumerate(available_charts):
+            if index and index % 2 == 0:
+                story.append(PageBreak())
+            story.append(Paragraph(chart_path.stem.replace("_", " ").title(), styles["Small"]))
+            image = Image(str(chart_path))
+            max_width, max_height = 7.25 * inch, 4.35 * inch
+            scale = min(max_width / image.imageWidth, max_height / image.imageHeight, 1)
+            image.drawWidth = image.imageWidth * scale
+            image.drawHeight = image.imageHeight * scale
+            story.extend([image, Spacer(1, 8)])
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    document = SimpleDocTemplate(
+        str(output),
+        pagesize=letter,
+        rightMargin=0.55 * inch,
+        leftMargin=0.55 * inch,
+        topMargin=0.52 * inch,
+        bottomMargin=0.62 * inch,
+        title=f"Daily Market and Options Brief {report_day.isoformat()}",
+        author="Local market data workflow",
+    )
+    document.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
+    return output
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Build a daily PDF brief from local CSVs, charts, and catalysts."
+    )
+    parser.add_argument(
+        "--date",
+        type=date.fromisoformat,
+        help="report date in YYYY-MM-DD format (defaults to today's New York date)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DATA_DIR,
+        help="directory containing local CSV and chart inputs",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="PDF output path (defaults to data/daily_market_options_brief_DATE.pdf)",
+    )
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    report_day = args.date or datetime.now(ET).date()
+    output = args.output or args.data_dir / f"daily_market_options_brief_{report_day:%Y-%m-%d}.pdf"
+    try:
+        result = build_report(args.data_dir, output, report_day)
+    except (OSError, csv.Error, ValueError) as exc:
+        print(f"Report generation failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Report written to {result}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
