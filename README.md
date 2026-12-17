@@ -3,8 +3,8 @@
 ## Morning run (10:30 a.m. ET)
 
 1. Start TWS and enable its API on port `7496`. Confirm the WSL gateway IP is
-   allowed in TWS API settings. After Rancher/WSL networking changes, refresh
-   the host value in this shell:
+   reachable from WSL. After Rancher/WSL networking changes, refresh the TWS
+   host value in this shell:
 
    ```sh
    export IBKR_HOST="$(ip -4 route show default | awk '{print $3; exit}')"
@@ -16,6 +16,12 @@
    docker compose ps
    docker compose logs --tail 50 option-skew-hourly watchlist-daily
    ```
+
+   This Compose project pins the TWS clients to stable Docker addresses:
+   `172.23.0.2` (daily watchlist), `172.23.0.4` (hourly options), and
+   `172.23.0.5` (one-shot collector). Add these client addresses to TWS API
+   Trusted IPs. The TWS destination (`IBKR_HOST`) is separate from these
+   client addresses.
 
    A running container is not proof of a successful capture. Check for a
    completed options capture after TWS came online. If the scheduled run missed
