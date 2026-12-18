@@ -103,9 +103,30 @@ services:
 
   market-brief:
     build: .
-    command: ["python", "market_brief.py"]
+    entrypoint: ["python", "daily_report.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
+      IBKR_PORT: ${IBKR_PORT:-7496}
+      IBKR_CLIENT_ID: ${IBKR_REPORT_CLIENT_ID:-104}
+      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
+      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
+      IBKR_DB_HOST: postgres
+      IBKR_DB_PORT: 5432
+      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
+      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
+      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+      IBKR_WATCHLIST_EXTRA: ${IBKR_WATCHLIST_EXTRA:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
+      - ./config:/app/config:ro
+    networks:
+      default:
+        ipv4_address: 172.23.0.6
 
 volumes:
   postgres-data:

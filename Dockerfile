@@ -14,6 +14,7 @@ COPY database_sync.py .
 COPY analytics.py .
 COPY tests/ ./tests/
 COPY daily_watchlist_collector.py .
+COPY daily_report.py .
 COPY liquidity_dashboard.py .
 COPY market_brief.py .
 COPY config/ ./config/

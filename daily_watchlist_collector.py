@@ -48,6 +48,9 @@ SNAPSHOT_FIELDS = [
     "spread_pct",
     "volume",
     "iv_history_count",
+    "iv_rank_1y",
+    "iv_percentile_1y",
+    "rsi_14",
     "iv_history_status",
     "price_history_status",
     "near_1y_iv_high",
@@ -471,6 +474,9 @@ def historical_rows(symbol, basket, responses):
                 "implied_volatility": iv_bars.get(trade_date),
                 "historical_volatility": historical_volatility.get(trade_date),
                 "sma_200": sma_200,
+                "iv_rank_1y": None,
+                "iv_percentile_1y": None,
+                "rsi_14": None,
                 "bid": None,
                 "ask": None,
                 "spread_pct": None,
@@ -644,6 +650,9 @@ def build_snapshot_rows(symbols, snapshots, existing_rows, trade_date, captured_
                 "implied_volatility": current_iv,
                 "historical_volatility": current_hv,
                 "sma_200": historical_sma,
+                "iv_rank_1y": None,
+                "iv_percentile_1y": None,
+                "rsi_14": None,
                 "bid": bid,
                 "ask": ask,
                 "spread_pct": spread_pct(bid, ask),
@@ -821,7 +830,15 @@ def collect_once(args):
         analytics["member_rows"],
         BREADTH_FIELDS,
         ("trade_date", "symbol"),
-        overwrite_fields=("iv_history_count", "near_1y_iv_high", "near_1y_iv_low", "above_200dma"),
+        overwrite_fields=(
+            "iv_history_count",
+            "iv_rank_1y",
+            "iv_percentile_1y",
+            "rsi_14",
+            "near_1y_iv_high",
+            "near_1y_iv_low",
+            "above_200dma",
+        ),
     )
     upsert_csv(
         WATCHLIST_FILE,
@@ -836,6 +853,9 @@ def collect_once(args):
             "distance_ma50_pct",
             "distance_high20_pct",
             "distance_low20_pct",
+            "iv_rank_1y",
+            "iv_percentile_1y",
+            "rsi_14",
             "credit_vs_equity_tone",
             "rates_duration_tone",
             "dollar_funding_tone",
@@ -891,13 +911,21 @@ def collect_once(args):
 
 
 def next_daily_run(now):
-    candidate = now.replace(hour=15, minute=45, second=0, microsecond=0)
-    if candidate <= now:
-        candidate += timedelta(days=1)
-    for _ in range(14):
-        if market_close(candidate.date()) is not None:
-            return candidate
-        candidate += timedelta(days=1)
+    for day_offset in range(14):
+        candidate_day = now.date() + timedelta(days=day_offset)
+        if market_close(candidate_day) is None:
+            continue
+        for hour, minute in ((9, 45), (15, 45)):
+            candidate = datetime(
+                candidate_day.year,
+                candidate_day.month,
+                candidate_day.day,
+                hour,
+                minute,
+                tzinfo=ET,
+            )
+            if candidate > now:
+                return candidate
     raise RuntimeError("Could not find a trading day to schedule")
 
 

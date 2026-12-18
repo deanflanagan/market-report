@@ -1,10 +1,16 @@
 import csv
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from daily_watchlist_collector import build_intraday_rows, spread_pct, take_snapshots
+from daily_watchlist_collector import (
+    build_intraday_rows,
+    next_daily_run,
+    spread_pct,
+    take_snapshots,
+)
 from liquidity_dashboard import (
     WATCHLIST,
     build_breadth_summaries,
@@ -70,6 +76,41 @@ class LiquidityTests(unittest.TestCase):
         self.assertTrue(updated[251]["near_1y_iv_high"])
         self.assertFalse(updated[251]["near_1y_iv_low"])
         self.assertTrue(updated[251]["above_200dma"])
+        self.assertAlmostEqual(updated[251]["iv_rank_1y"], 100)
+        self.assertAlmostEqual(updated[251]["iv_percentile_1y"], 251 / 252 * 100)
+        self.assertIsNone(updated[250]["iv_rank_1y"])
+
+    def test_rsi_14_uses_wilder_smoothing_and_requires_15_prices(self):
+        rows = [
+            {
+                "trade_date": (date(2026, 1, 1) + timedelta(days=index)).isoformat(),
+                "symbol": "AAA",
+                "status": "historical",
+                "spot": str(100 + index),
+            }
+            for index in range(15)
+        ]
+
+        calculated = calculate_watchlist_rows(rows)
+
+        self.assertTrue(all(row["rsi_14"] is None for row in calculated[:14]))
+        self.assertEqual(calculated[14]["rsi_14"], 100)
+
+    def test_watchlist_scheduler_runs_at_945_and_1545_et(self):
+        eastern = ZoneInfo("America/New_York")
+
+        self.assertEqual(
+            next_daily_run(datetime(2026, 12, 21, 9, 40, tzinfo=eastern)),
+            datetime(2026, 12, 21, 9, 45, tzinfo=eastern),
+        )
+        self.assertEqual(
+            next_daily_run(datetime(2026, 12, 21, 10, 0, tzinfo=eastern)),
+            datetime(2026, 12, 21, 15, 45, tzinfo=eastern),
+        )
+        self.assertEqual(
+            next_daily_run(datetime(2026, 12, 21, 16, 0, tzinfo=eastern)),
+            datetime(2026, 12, 22, 9, 45, tzinfo=eastern),
+        )
 
     def test_watchlist_stress_is_na_until_five_sessions_then_uses_balanced_signals(self):
         rows = []

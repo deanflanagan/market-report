@@ -59,12 +59,12 @@ SIZE_TICK_TYPES = {
     8: "volume",
     27: "call_open_interest",
     28: "put_open_interest",
+    29: "call_volume",
+    30: "put_volume",
 }
 GENERIC_TICK_TYPES = {
     23: "historical_volatility",
     24: "implied_volatility",
-    29: "call_volume",
-    30: "put_volume",
 }
 CSV_FIELDS = [
     "captured_at_utc",
@@ -486,8 +486,8 @@ def quote_row(client, req_id, candidate, captured_at):
         "bid_size": sizes.get("bid_size"),
         "ask_size": sizes.get("ask_size"),
         "last_size": sizes.get("last_size"),
-        "call_volume": generic.get("call_volume"),
-        "put_volume": generic.get("put_volume"),
+        "call_volume": sizes.get("call_volume"),
+        "put_volume": sizes.get("put_volume"),
         "call_open_interest": sizes.get("call_open_interest"),
         "put_open_interest": sizes.get("put_open_interest"),
         "quote_implied_volatility": generic.get("implied_volatility"),
@@ -504,7 +504,7 @@ def quote_row(client, req_id, candidate, captured_at):
     row["volume"] = sizes.get("volume")
     if row["volume"] is None:
         volume_field = "call_volume" if candidate["right"] == "C" else "put_volume"
-        row["volume"] = generic.get(volume_field)
+        row["volume"] = sizes.get(volume_field)
     open_interest_field = (
         "call_open_interest" if candidate["right"] == "C" else "put_open_interest"
     )

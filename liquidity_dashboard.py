@@ -187,6 +187,7 @@ def member_metrics(member_rows, iv_high_threshold_pct=10.0, iv_low_threshold_pct
             sma_200 = number(row.get("sma_200"))
             row["above_200dma"] = spot > sma_200 if spot is not None and sma_200 is not None else None
             updated.append(row)
+    add_history_metrics(updated)
     return updated
 
 
@@ -278,6 +279,95 @@ def _usable_price_row(row):
         row.get("status", "historical") not in ("stale", "no_ticks", "error")
         and number(row.get("spot")) is not None
     )
+
+
+def _usable_iv_row(row):
+    return (
+        row.get("status", "historical") not in ("stale", "no_ticks", "error")
+        and number(row.get("implied_volatility")) is not None
+        and number(row.get("implied_volatility")) > 0
+    )
+
+
+def _rsi_by_date(rows, period=14):
+    observations = [
+        (row, number(row.get("spot")))
+        for row in rows
+        if _usable_price_row(row) and row.get("trade_date")
+    ]
+    values = {}
+    if len(observations) <= period:
+        return values
+
+    changes = [
+        current - previous
+        for (_, previous), (_, current) in zip(observations, observations[1:])
+    ]
+    gains = [max(change, 0) for change in changes]
+    losses = [max(-change, 0) for change in changes]
+    average_gain = statistics.mean(gains[:period])
+    average_loss = statistics.mean(losses[:period])
+
+    def rsi(gain, loss):
+        if gain == 0 and loss == 0:
+            return 50.0
+        if loss == 0:
+            return 100.0
+        return 100 - 100 / (1 + gain / loss)
+
+    row, _ = observations[period]
+    values[row.get("trade_date")] = rsi(average_gain, average_loss)
+    for index in range(period, len(changes)):
+        average_gain = (average_gain * (period - 1) + gains[index]) / period
+        average_loss = (average_loss * (period - 1) + losses[index]) / period
+        row, _ = observations[index + 1]
+        values[row.get("trade_date")] = rsi(average_gain, average_loss)
+    return values
+
+
+def add_history_metrics(rows):
+    by_symbol = defaultdict(list)
+    for row in rows:
+        if row.get("symbol") and row.get("trade_date"):
+            by_symbol[row["symbol"]].append(row)
+
+    for symbol_rows in by_symbol.values():
+        symbol_rows.sort(key=lambda row: row.get("trade_date", ""))
+        rsi_by_date = _rsi_by_date(symbol_rows)
+        dates = sorted({row["trade_date"] for row in symbol_rows})
+        by_date = {row["trade_date"]: row for row in symbol_rows}
+        date_indexes = {trade_date: index for index, trade_date in enumerate(dates)}
+
+        for row in symbol_rows:
+            row["rsi_14"] = (
+                rsi_by_date.get(row["trade_date"])
+                if _usable_price_row(row)
+                else None
+            )
+            row["iv_rank_1y"] = None
+            row["iv_percentile_1y"] = None
+            index = date_indexes[row["trade_date"]]
+            window_dates = dates[max(0, index - HISTORY_WINDOW + 1) : index + 1]
+            window = [
+                number(by_date[day].get("implied_volatility"))
+                for day in window_dates
+                if _usable_iv_row(by_date[day])
+            ]
+            current_iv = (
+                number(row.get("implied_volatility")) if _usable_iv_row(row) else None
+            )
+            if (
+                len(window_dates) == HISTORY_WINDOW
+                and len(window) == HISTORY_WINDOW
+                and current_iv is not None
+                and current_iv > 0
+            ):
+                low, high = min(window), max(window)
+                if high > low:
+                    row["iv_rank_1y"] = (current_iv - low) / (high - low) * 100
+                row["iv_percentile_1y"] = (
+                    sum(value < current_iv for value in window) / len(window) * 100
+                )
 
 
 def calculate_watchlist_rows(rows, credit_divergence_pct=1.0, rates_move_pct=1.5,
@@ -396,6 +486,7 @@ def calculate_watchlist_rows(rows, credit_divergence_pct=1.0, rates_move_pct=1.5
         for row in current.values():
             row["stress_signal_count"] = signal_count
             row["liquidity_stress_flag"] = flag
+    add_history_metrics(rows)
     return rows
 
 

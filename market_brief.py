@@ -21,6 +21,8 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from liquidity_dashboard import add_history_metrics
+
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -222,6 +224,7 @@ def make_table(rows, widths, styles, small=False):
 
 def market_rows(data_dir, symbols=CORE_SYMBOLS):
     rows = read_csv(data_dir / "watchlist_daily.csv")
+    add_history_metrics(rows)
     latest_day, daily = latest_trade_date(rows)
     by_symbol = {}
     for row in daily:
@@ -243,13 +246,70 @@ def market_rows(data_dir, symbols=CORE_SYMBOLS):
                 symbol,
                 fmt(row.get("spot"), "$"),
                 pct(row.get("daily_change_pct")),
+                fmt(row.get("rsi_14"), digits=1),
                 pct(row.get("distance_ma20_pct")),
                 pct(row.get("distance_ma50_pct")),
                 distance_200d,
+                (
+                    f"{fmt(row.get('iv_rank_1y'), digits=0)} / "
+                    f"{fmt(row.get('iv_percentile_1y'), digits=0)}"
+                    if number(row.get("iv_rank_1y")) is not None
+                    or number(row.get("iv_percentile_1y")) is not None
+                    else "—"
+                ),
                 row.get("liquidity_stress_flag") or "—",
             ]
         )
     return latest_day, result
+
+
+def breadth_screen_rows(data_dir, report_day, limit=5):
+    rows = read_csv(data_dir / "breadth_daily_members.csv")
+    add_history_metrics(rows)
+    eligible = [
+        row
+        for row in rows
+        if (day := parse_date(row.get("trade_date"))) is not None and day <= report_day
+    ]
+    latest_day, daily = latest_trade_date(eligible)
+    if not daily:
+        return latest_day, [], 0, 0
+
+    iv_rows = [row for row in daily if number(row.get("iv_rank_1y")) is not None]
+    rsi_rows = [row for row in daily if number(row.get("rsi_14")) is not None]
+    screens = (
+        (
+            "Highest 1Y IV rank",
+            sorted(iv_rows, key=lambda row: number(row["iv_rank_1y"]), reverse=True),
+            "iv_rank_1y",
+        ),
+        (
+            "Lowest 1Y IV rank",
+            sorted(iv_rows, key=lambda row: number(row["iv_rank_1y"])),
+            "iv_rank_1y",
+        ),
+        (
+            "Highest RSI-14",
+            sorted(rsi_rows, key=lambda row: number(row["rsi_14"]), reverse=True),
+            "rsi_14",
+        ),
+        (
+            "Lowest RSI-14",
+            sorted(rsi_rows, key=lambda row: number(row["rsi_14"])),
+            "rsi_14",
+        ),
+    )
+    result = []
+    for label, candidates, field in screens:
+        values = []
+        for row in candidates[:limit]:
+            value = fmt(row.get(field), digits=0)
+            if field == "iv_rank_1y" and number(row.get("iv_percentile_1y")) is not None:
+                value += f"/{fmt(row.get('iv_percentile_1y'), digits=0)}"
+            values.append(f"{row.get('symbol')} ({value})")
+        if values:
+            result.append([label, ", ".join(values)])
+    return latest_day, result, len(iv_rows), len(rsi_rows)
 
 
 def breadth_rows(data_dir):
@@ -421,6 +481,50 @@ def option_rows_from_rows(rows, report_day, symbols=CORE_SYMBOLS):
     return [by_symbol[symbol] for symbol in symbols if symbol in by_symbol]
 
 
+def option_activity_rows(rows, limit=10):
+    data_type_labels = {
+        "1": "live",
+        "2": "frozen",
+        "3": "delayed",
+        "4": "delayed/frozen",
+    }
+    activity = []
+    for symbol in sorted({row.get("symbol", "").strip().upper() for row in rows}):
+        symbol_rows = [row for row in rows if row.get("symbol", "").strip().upper() == symbol]
+        captured_at, snapshot = latest_capture(symbol_rows)
+        if not captured_at:
+            continue
+        for row in snapshot:
+            volume = number(row.get("volume"))
+            if volume is None or volume <= 0:
+                continue
+            open_interest = number(row.get("open_interest"))
+            volume_to_oi = (
+                volume / open_interest
+                if open_interest is not None and open_interest > 0
+                else None
+            )
+            market_data_type = row.get("market_data_type", "")
+            activity.append(
+                (
+                    volume,
+                    [
+                        symbol,
+                        row.get("expiration") or "—",
+                        fmt(row.get("strike"), "$"),
+                        row.get("right") or "—",
+                        f"{volume:,.0f}",
+                        fmt(open_interest, digits=0),
+                        f"{volume_to_oi:.2f}x" if volume_to_oi is not None else "—",
+                        data_type_labels.get(market_data_type, "unknown"),
+                        captured_at.astimezone(ET).strftime("%b %d %H:%M"),
+                    ],
+                )
+            )
+    activity.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in activity[:limit]]
+
+
 def upcoming_catalysts(data_dir, report_day):
     rows = read_csv(data_dir / "catalysts.csv")
     result = []
@@ -467,13 +571,32 @@ def data_status(data_dir, report_day):
             status.append(f"{label}: {len(rows)} rows; event dates remain source-qualified")
             continue
         else:
-            latest_day, _ = latest_trade_date(rows)
+            latest_day, latest_rows = latest_trade_date(rows)
         if latest_day is None:
             status.append(f"{label}: no dated rows")
         else:
             age = (report_day - latest_day).days
             suffix = "current date" if age == 0 else f"{age} calendar day(s) old"
-            status.append(f"{label}: latest {latest_day.isoformat()} ({suffix})")
+            detail = ""
+            if filename == "watchlist_daily.csv":
+                captures = [
+                    stamp
+                    for row in latest_rows
+                    if (stamp := parse_timestamp(row.get("captured_at_utc"))) is not None
+                ]
+                capture_text = (
+                    f"; captured {max(captures).astimezone(ET):%H:%M} ET"
+                    if captures
+                    else ""
+                )
+                counts = {}
+                for row in latest_rows:
+                    state = row.get("status") or "unknown"
+                    counts[state] = counts.get(state, 0) + 1
+                detail = "; " + ", ".join(
+                    f"{count} {state}" for state, count in sorted(counts.items())
+                ) + capture_text
+            status.append(f"{label}: latest {latest_day.isoformat()} ({suffix}){detail}")
     return status
 
 
@@ -537,15 +660,38 @@ def build_report(data_dir, output, report_day=None):
     if markets:
         story.append(
             make_table(
-                [                ["Asset", "Spot", "Day", "vs 20D", "vs 50D", "vs 200D", "Stress"], *markets],
-                [0.55, 0.66, 0.55, 0.62, 0.62, 0.75, 0.62],
+                [[
+                    "Asset",
+                    "Spot",
+                    "Day",
+                    "RSI-14",
+                    "vs 20D",
+                    "vs 50D",
+                    "vs 200D",
+                    "IV Rank/Pctl",
+                    "Stress",
+                ], *markets],
+                [0.55, 0.62, 0.5, 0.48, 0.55, 0.55, 0.62, 0.85, 0.68],
                 styles,
             )
         )
+        watch_rows = read_csv(data_dir / "watchlist_daily.csv")
+        capture_stamps = [
+            stamp
+            for row in watch_rows
+            if row.get("trade_date") == (latest_day.isoformat() if latest_day else "")
+            and (stamp := parse_timestamp(row.get("captured_at_utc"))) is not None
+        ]
+        capture_text = (
+            f"; captured {max(capture_stamps).astimezone(ET):%H:%M} ET"
+            if capture_stamps
+            else ""
+        )
         story.append(
             Paragraph(
-                f"Watchlist snapshot date: {latest_day or 'not available'}. "
-                "Distances and daily changes are descriptive; they are not signals by themselves.",
+                f"Watchlist snapshot date: {latest_day or 'not available'}{capture_text}. "
+                "RSI-14 uses Wilder smoothing; IV Rank/Percentile use 252 daily observations. "
+                "Metrics are descriptive, not signals by themselves.",
                 styles["Small"],
             )
         )
@@ -573,6 +719,33 @@ def build_report(data_dir, output, report_day=None):
         )
     else:
         story.append(Paragraph("No dated breadth summary is available.", styles["Small"]))
+
+    screen_day, screens, iv_coverage, rsi_coverage = breadth_screen_rows(data_dir, report_day)
+    story.append(Paragraph("Breadth-universe technical and volatility screens", styles["Section"]))
+    if screens:
+        story.append(
+            make_table(
+                [["Screen", f"Top names (IV rank/percentile or RSI-14)"], *screens],
+                [1.65, 5.7],
+                styles,
+                small=True,
+            )
+        )
+        total_members = sum(
+            row.get("trade_date") == (screen_day.isoformat() if screen_day else "")
+            and row.get("basket", "breadth") == "breadth"
+            for row in read_csv(data_dir / "breadth_daily_members.csv")
+        )
+        story.append(
+            Paragraph(
+                f"Screen date: {screen_day or 'not available'}; valid 1Y IV ranks "
+                f"{iv_coverage}/{total_members}, valid RSI-14 values {rsi_coverage}/{total_members}. "
+                "A screen is a shortlist for review, not a directional recommendation.",
+                styles["Small"],
+            )
+        )
+    else:
+        story.append(Paragraph("No valid breadth-universe screen metrics are available.", styles["Small"]))
 
     latest_liquidity, liquidity = liquidity_rows(data_dir)
     if liquidity:
@@ -634,6 +807,43 @@ def build_report(data_dir, output, report_day=None):
             styles["Small"],
         )
     )
+
+    story.append(Paragraph("Options activity (not signed flow)", styles["Section"]))
+    activity = option_activity_rows(option_source_rows)
+    if activity:
+        story.append(
+            make_table(
+                [[
+                    "Ticker",
+                    "Exp",
+                    "Strike",
+                    "Right",
+                    "Volume",
+                    "OI",
+                    "Vol/OI",
+                    "Feed",
+                    "Captured ET",
+                ], *activity],
+                [0.55, 0.72, 0.6, 0.42, 0.65, 0.6, 0.62, 0.75, 0.9],
+                styles,
+                small=True,
+            )
+        )
+        story.append(
+            Paragraph(
+                "Volume is cumulative session contract volume from the latest local capture. "
+                "Volume/OI is an activity comparison only; neither metric identifies trade "
+                "direction, opening versus closing, or trader type.",
+                styles["Small"],
+            )
+        )
+    else:
+        story.append(
+            Paragraph(
+                "No usable contract-level option volume was captured. Missing volume is not zero.",
+                styles["Small"],
+            )
+        )
 
     story.append(Paragraph("Upcoming catalysts", styles["Section"]))
     catalysts = upcoming_catalysts(data_dir, report_day)

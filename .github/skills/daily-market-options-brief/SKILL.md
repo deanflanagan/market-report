@@ -10,8 +10,8 @@ daily brief refreshed.
 
 ## Workflow
 
-1. Run the routine at 10:30 a.m. ET. Make sure TWS is already running with the
-   API enabled on port 7496 and the current WSL gateway IP allowed. If
+1. Start TWS before 9:45 a.m. ET. Ensure the API is enabled on port 7496 and
+   the current WSL gateway IP is allowed. If
    Rancher/WSL networking changed, refresh `IBKR_HOST`:
 
    ```sh
@@ -33,13 +33,15 @@ daily brief refreshed.
    source; otherwise use `unverified`. Remove or correct obsolete event rows,
    but preserve still-upcoming events and their source references. If the chats
    contain no relevant updates, do not invent catalysts.
-5. Confirm the scheduled collector has completed its
-   market-open capture. Check `docker compose logs --tail 50 option-skew-hourly`
-   and the latest timestamps in `data/skew_history.csv`,
+5. Check whether the scheduled watchlist collector ran at 9:45 a.m. ET and
+   whether the hourly options capture completed after TWS came online. Check
+   `docker compose logs --tail 50 option-skew-hourly watchlist-daily` and the
+   latest timestamps in `data/skew_history.csv`,
    `data/watchlist_daily.csv`, `data/breadth_daily_summary.csv`, and
    `data/liquidity_stress_daily.csv`.
-   A running container is not proof of a capture. If there is no successful
-   options capture after TWS came online, run:
+   A running container is not proof of a capture. If the 9:45 watchlist run
+   was missed, the report-time refresh below will retry it. If there is no
+   successful options capture after TWS came online, run:
 
    ```sh
    docker compose run --rm --build --entrypoint python ibkr-connection-test \
@@ -58,25 +60,29 @@ daily brief refreshed.
    Replace the example tickers with the actual extras. Do not run this step if
    there are none. Warn the user if TWS is unavailable or the chain has no
    usable quotes; never represent model-only values as live markets.
-7. Regenerate option summaries and charts from raw chain data:
-
-   ```sh
-   docker compose run --rm --build --entrypoint python ibkr-connection-test \
-     analytics.py --symbols NKE,CRM
-   ```
-
-   Include the same extra tickers collected in step 5; omit `--symbols` if
-   there are none. Confirm it refreshed `data/skew_summary.csv`,
-   `data/skew_daily_summary.csv`, and the option chart PNGs.
-8. Generate the PDF:
+7. Generate the PDF at 10:30 a.m. ET:
 
    ```sh
    docker compose run --rm --build market-brief
    ```
 
-   The command writes `data/daily_market_options_brief_YYYY-MM-DD.pdf`.
-9. Validate that the command succeeded and the PDF exists, then summarize its
+   This refreshes the 140-name watchlist/breadth data from TWS, updates option
+   analytics (including extra symbols captured that day), and generates the
+   PDF. If running premarket or without TWS, skip only the live refresh:
+
+   ```sh
+   docker compose run --rm --build market-brief --skip-watchlist-refresh
+   ```
+
+   The default workflow stops if the live watchlist refresh fails. Use
+   historical-only mode only when the older local cutoff is acceptable; the
+   PDF shows its actual data dates and capture statuses.
+8. Validate that the command succeeded and the PDF exists, then summarize its
    path, data cutoff, catalyst source caveats, and any stale/missing feeds.
+
+The scheduled watchlist collector runs at 9:45 a.m. ET for an early health
+check and again at 3:45 p.m. ET for end-of-day data. The report-time refresh is
+an additional capture, not a replacement for either scheduled run.
 
 ## Interpretation guardrails
 
@@ -91,8 +97,8 @@ daily brief refreshed.
 
 ## Data collection boundary
 
-This skill handles the Gemini review and report workflow. The Compose report
-service reads the local data directory; it does not log in to Gemini or connect
-to TWS. The existing hourly collector owns TWS capture. Run the report only
-after its latest capture has completed, or clearly label the report with the
-older data cutoff.
+This skill handles Gemini review and local report preparation. Compose does not
+log in to Gemini; it connects to TWS for the report-time watchlist refresh, and
+the hourly service captures option chains. If TWS is unavailable, the normal
+report command fails explicitly. Use historical-only mode only when the older
+local cutoff is acceptable.
