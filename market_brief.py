@@ -22,6 +22,7 @@ from reportlab.platypus import (
 )
 
 from liquidity_dashboard import add_history_metrics
+from signal_scanner import classify_signal
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,8 @@ CHARTS = (
     "standalone_skew.png",
     "term_structure.png",
     "skew_trends.png",
+    "iv_percentile_heatmap.png",
+    "volatility_cone.png",
 )
 
 NAVY = colors.HexColor("#142b47")
@@ -172,6 +175,7 @@ def build_styles():
             fontSize=8,
             leading=10,
             wordWrap="CJK",
+            textColor=MUTED,
         )
     )
     styles.add(
@@ -207,8 +211,9 @@ def make_table(rows, widths, styles, small=False):
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#D4E8F7")),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 8),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("GRID", (0, 0), (-1, -1), 0.35, BORDER),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE]),
@@ -241,6 +246,17 @@ def market_rows(data_dir, symbols=CORE_SYMBOLS):
             if spot is not None and sma_200 is not None and sma_200 > 0
             else "—"
         )
+        # Format IV rank/percentile with extrapolation note if applicable
+        iv_display = "—"
+        if number(row.get("iv_rank_1y")) is not None or number(row.get("iv_percentile_1y")) is not None:
+            rank_str = fmt(row.get('iv_rank_1y'), digits=0)
+            pctl_str = fmt(row.get('iv_percentile_1y'), digits=0)
+            iv_display = f"{rank_str} / {pctl_str}"
+            # Add extrapolation note if less than 252 days available
+            history_days = number(row.get("iv_history_days"))
+            if history_days is not None and history_days < 252:
+                iv_display += f"*"  # Asterisk marks extrapolated
+        
         result.append(
             [
                 symbol,
@@ -250,13 +266,7 @@ def market_rows(data_dir, symbols=CORE_SYMBOLS):
                 pct(row.get("distance_ma20_pct")),
                 pct(row.get("distance_ma50_pct")),
                 distance_200d,
-                (
-                    f"{fmt(row.get('iv_rank_1y'), digits=0)} / "
-                    f"{fmt(row.get('iv_percentile_1y'), digits=0)}"
-                    if number(row.get("iv_rank_1y")) is not None
-                    or number(row.get("iv_percentile_1y")) is not None
-                    else "—"
-                ),
+                iv_display,
                 row.get("liquidity_stress_flag") or "—",
             ]
         )
@@ -621,6 +631,105 @@ def draw_page(canvas, doc):
     canvas.restoreState()
 
 
+def signal_scorecard_rows(data_dir, symbols=None):
+    """
+    Build signal scorecard: Symbol | IV Rank | Term Slope | Put Skew | Signal | Favorable Setups
+    Returns list of table rows.
+    """
+    daily_summary = read_csv(data_dir / "skew_daily_summary.csv")
+    if not daily_summary:
+        return []
+    
+    # Filter to 35 DTE, latest trade date, latest capture
+    latest_date = max(
+        (parse_date(r.get("trade_date")) for r in daily_summary if parse_date(r.get("trade_date"))),
+        default=None,
+    )
+    if not latest_date:
+        return []
+    
+    latest_rows = [r for r in daily_summary if parse_date(r.get("trade_date")) == latest_date]
+    latest_35dte = [
+        r for r in latest_rows 
+        if r.get("tenor_bucket") == "35DTE"
+    ]
+    
+    if not latest_35dte:
+        return []
+    
+    rows_by_symbol = {}
+    for row in latest_35dte:
+        symbol = row.get("symbol", "").upper()
+        if symbol not in rows_by_symbol:
+            rows_by_symbol[symbol] = row
+    
+    # Determine which symbols to show
+    target_symbols = symbols or tuple(sorted(rows_by_symbol.keys()))
+    
+    scorecard = [["Symbol", "IV Rank", "Term Slope", "Put Skew %ile", "Signal", "Favorable Setups"]]
+    
+    for symbol in target_symbols:
+        if symbol not in rows_by_symbol:
+            # Mark as no data
+            scorecard.append([
+                symbol,
+                "NO DATA",
+                "",
+                "",
+                "",
+                "Collect 60 days of history"
+            ])
+            continue
+        
+        row = rows_by_symbol[symbol]
+        
+        # Get metrics
+        iv_rank = number(row.get("iv_rank_60d"))
+        iv_rank_days = row.get("iv_rank_60d_days_available")
+        term_slope = number(row.get("term_slope_atm_iv_pts"))
+        put_skew_pct = number(row.get("put_skew_percentile_60d"))
+        put_skew_days = row.get("put_skew_60d_days_available")
+        call_skew_pct = number(row.get("call_skew_percentile_60d"))
+        vrp = number(row.get("vrp_pts"))
+        
+        # Format IV Rank with red flag if insufficient
+        if iv_rank is None:
+            iv_rank_str = f"RED: {iv_rank_days or 0}d (need 60)"
+            iv_rank_color = colors.red
+        else:
+            iv_rank_str = f"{iv_rank:.0f}%"
+            iv_rank_color = None
+        
+        # Format Term Slope
+        term_slope_str = f"{term_slope:+.1f}pts" if term_slope is not None else "—"
+        
+        # Format Put Skew with red flag if insufficient
+        if put_skew_pct is None:
+            put_skew_str = f"RED: {put_skew_days or 0}d"
+            put_skew_color = colors.red
+        else:
+            put_skew_str = f"{put_skew_pct:.0f}%"
+            put_skew_color = None
+        
+        # Classify signal
+        signal_label, setups, notes = classify_signal(
+            iv_rank, term_slope, put_skew_pct, call_skew_pct, vrp
+        )
+        
+        setups_str = ", ".join(setups[:2]) if setups else "(none)"
+        
+        scorecard.append([
+            symbol,
+            iv_rank_str,
+            term_slope_str,
+            put_skew_str,
+            signal_label,
+            setups_str,
+        ])
+    
+    return scorecard[1:]  # Return without header
+
+
 def build_report(data_dir, output, report_day=None):
     report_day = report_day or datetime.now(ET).date()
     styles = build_styles()
@@ -632,10 +741,15 @@ def build_report(data_dir, output, report_day=None):
         symbol = row.get("symbol", "").strip().upper()
         if stamp and symbol and stamp.astimezone(ET).date() == report_day:
             option_symbols_today.add(symbol)
+    
+    # Liquidity basket symbols
+    LIQUIDITY_TICKERS = ("IWM", "HYG", "LQD", "TLT", "UUP")
+    
     symbols = tuple(
         dict.fromkeys(
             [
                 *CORE_SYMBOLS,
+                *LIQUIDITY_TICKERS,
                 *(
                     row.get("ticker", "").strip().upper()
                     for row in catalyst_source_rows
@@ -691,6 +805,8 @@ def build_report(data_dir, output, report_day=None):
             Paragraph(
                 f"Watchlist snapshot date: {latest_day or 'not available'}{capture_text}. "
                 "RSI-14 uses Wilder smoothing; IV Rank/Percentile use 252 daily observations. "
+                "An asterisk (*) next to IV Rank indicates extrapolation from available history—"
+                "full calculation will be available when 252 days are recorded. "
                 "Metrics are descriptive, not signals by themselves.",
                 styles["Small"],
             )
@@ -719,6 +835,34 @@ def build_report(data_dir, output, report_day=None):
         )
     else:
         story.append(Paragraph("No dated breadth summary is available.", styles["Small"]))
+
+    # Add liquidity tickers section
+    liquidity_symbols = ("IWM", "HYG", "LQD", "TLT", "UUP")
+    liquidity_day, liquidity_data = market_rows(data_dir, symbols=liquidity_symbols)
+    story.append(Paragraph("Liquidity basket context", styles["Section"]))
+    if liquidity_data:
+        story.append(
+            make_table(
+                [
+                    [
+                        "Asset",
+                        "Spot",
+                        "Day",
+                        "RSI-14",
+                        "vs 20D",
+                        "vs 50D",
+                        "vs 200D",
+                        "IV Rank/Pctl",
+                        "Stress",
+                    ],
+                    *liquidity_data
+                ],
+                [0.55, 0.62, 0.5, 0.48, 0.55, 0.55, 0.62, 0.85, 0.68],
+                styles,
+            )
+        )
+    else:
+        story.append(Paragraph("No liquidity basket data available.", styles["Small"]))
 
     screen_day, screens, iv_coverage, rsi_coverage = breadth_screen_rows(data_dir, report_day)
     story.append(Paragraph("Breadth-universe technical and volatility screens", styles["Section"]))
@@ -773,6 +917,32 @@ def build_report(data_dir, output, report_day=None):
             styles["Small"],
         )
     )
+
+    # Add signal scorecard section
+    story.append(Paragraph("Options signals & favorable setups", styles["Section"]))
+    scorecard = signal_scorecard_rows(data_dir, symbols=symbols)
+    if scorecard:
+        story.append(
+            make_table(
+                [["Symbol", "IV Rank", "Term Slope", "Put Skew %ile", "Signal", "Favorable Setups"],
+                 *scorecard],
+                [0.65, 0.65, 0.75, 0.75, 0.9, 1.5],
+                styles,
+                small=True,
+            )
+        )
+        story.append(
+            Paragraph(
+                "Red flags indicate insufficient history (< 60 trading days). "
+                "IV Rank shows percentile vs 60-day history (0=lowest, 100=highest). "
+                "Term Slope = IV35 - IV70 (positive = contango). "
+                "Put Skew %ile shows downside tail hedging relative expense. "
+                "Signal classification uses IV regime, term structure, skew extremity, and realized-vs-implied vol.",
+                styles["Small"],
+            )
+        )
+    else:
+        story.append(Paragraph("No options signal data available yet. Collect 60 days of history.", styles["Small"]))
 
     story.append(Paragraph("Options positioning and quote quality", styles["Section"]))
     options = option_rows_from_rows(option_source_rows, report_day, symbols=symbols)

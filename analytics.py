@@ -6,7 +6,7 @@ import os
 import statistics
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -17,9 +17,16 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 
 from database import persist_rows
+from signal_scanner import (
+    add_rolling_iv_rank,
+    add_rolling_call_skew_stats,
+    add_put_skew_percentile_60d,
+    add_vrp_metrics,
+    classify_signal,
+)
 
 
-SYMBOLS = ("QQQ", "SPY", "AVGO", "SOXX", "FCX", "NTR")
+SYMBOLS = ("QQQ", "SPY", "AVGO", "SOXX", "FCX", "NTR", "HYG", "LQD", "TLT", "IWM", "UUP")
 BENCHMARKS = {"QQQ": "SPY", "AVGO": "SOXX"}
 MIN_HISTORY_DAYS = 20
 ET = ZoneInfo("America/New_York")
@@ -76,6 +83,15 @@ DAILY_FIELDS = [
     *SUMMARY_FIELDS[7:],
     "put_skew_rank_20d",
     "put_skew_zscore_20d",
+    "iv_rank_60d",
+    "iv_rank_60d_days_available",
+    "call_skew_rank_60d",
+    "call_skew_percentile_60d",
+    "call_skew_60d_days_available",
+    "put_skew_percentile_60d",
+    "put_skew_60d_days_available",
+    "realized_vol_20d_pct",
+    "vrp_pts",
 ]
 def number(value):
     if value is None or value == "":
@@ -131,6 +147,42 @@ def read_raw_rows(path):
         rows = list(csv.DictReader(source))
         fcntl.flock(source.fileno(), fcntl.LOCK_UN)
     return rows
+
+
+def read_raw_rows_from_db():
+    """Read latest option quotes from PostgreSQL (option_quotes table)"""
+    try:
+        from database import _connect
+    except ImportError:
+        return []
+    
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cursor:
+                # Get all option_quotes records, ordered by capture time (latest first)
+                # Dynamically fetch all columns from the table
+                cursor.execute("""
+                    SELECT *
+                    FROM option_quotes
+                    ORDER BY captured_at_utc DESC
+                """)
+                
+                # Get column names from cursor description
+                column_names = [desc[0] for desc in cursor.description]
+                
+                # Convert rows to dictionaries
+                rows = []
+                for record in cursor.fetchall():
+                    row = dict(zip(column_names, record))
+                    # Normalize datetime/date fields to ISO format strings
+                    for key, value in row.items():
+                        if hasattr(value, 'isoformat'):
+                            row[key] = value.isoformat()
+                    rows.append(row)
+                return rows
+    except Exception as exc:
+        print(f"Warning: Failed to read from database: {exc}", file=sys.stderr)
+        return []
 
 
 def assign_sweeps(raw_rows, gap_minutes):
@@ -514,6 +566,10 @@ def build_daily_summaries(capture_summaries):
     add_benchmark_excess(daily, ("trade_date", "expiration", "dte"))
     add_term_slopes(daily, ("trade_date", "symbol"))
     add_rolling_skew_stats(daily, MIN_HISTORY_DAYS)
+    # Add new signal metrics (60-day history)
+    add_rolling_iv_rank(daily, min_history_days=60, tenor_bucket="35DTE")
+    add_rolling_call_skew_stats(daily, min_history_days=60, tenor_bucket="35DTE")
+    add_put_skew_percentile_60d(daily, min_history_days=60, tenor_bucket="35DTE")
     return daily
 
 
@@ -725,12 +781,175 @@ def plot_sweep_trends(capture_rows, output_dir):
     plt.close(fig)
 
 
+def plot_iv_percentile_heatmap(daily_rows, output_dir):
+    """
+    Plot IV Percentile (60-day) as a heatmap: tickers (y-axis) vs trading dates (x-axis).
+    """
+    if not daily_rows:
+        return
+    
+    rows_35dte = [
+        r for r in daily_rows 
+        if r.get("tenor_bucket") == "35DTE" and r.get("iv_rank_60d") is not None
+    ]
+    if not rows_35dte:
+        return
+    
+    by_symbol = defaultdict(lambda: defaultdict(lambda: None))
+    dates_set = set()
+    
+    for row in rows_35dte:
+        symbol = row["symbol"]
+        trade_date = row["trade_date"]
+        iv_rank = row["iv_rank_60d"]
+        dates_set.add(trade_date)
+        by_symbol[symbol][trade_date] = iv_rank
+    
+    dates_sorted = sorted(dates_set)
+    symbols_to_plot = sorted([s for s in by_symbol.keys() if by_symbol[s]])
+    
+    if not dates_sorted or not symbols_to_plot:
+        return
+    
+    data = []
+    for symbol in symbols_to_plot:
+        row_data = [by_symbol[symbol].get(d, None) for d in dates_sorted]
+        data.append(row_data)
+    
+    fig, axis = plt.subplots(figsize=(14, 6))
+    im = axis.imshow(
+        data, cmap="RdYlGn", aspect="auto", vmin=0, vmax=100, interpolation="nearest"
+    )
+    
+    axis.set_xticks(range(len(dates_sorted)))
+    axis.set_xticklabels(
+        [datetime.fromisoformat(d).strftime("%m-%d") for d in dates_sorted],
+        rotation=45, ha="right"
+    )
+    axis.set_yticks(range(len(symbols_to_plot)))
+    axis.set_yticklabels(symbols_to_plot)
+    
+    axis.set_title("IV Percentile Rank (60-day) — 35 DTE", fontsize=12, fontweight="bold")
+    axis.set_xlabel("Trading Date")
+    axis.set_ylabel("Symbol")
+    
+    cbar = plt.colorbar(im, ax=axis)
+    cbar.set_label("IV Percentile (0-100)", rotation=270, labelpad=20)
+    
+    for i, symbol in enumerate(symbols_to_plot):
+        for j, date in enumerate(dates_sorted):
+            value = data[i][j]
+            if value is not None:
+                text_color = "white" if value < 50 else "black"
+                axis.text(j, i, f"{value:.0f}", ha="center", va="center", 
+                         color=text_color, fontsize=8, fontweight="bold")
+    
+    fig.tight_layout()
+    fig.savefig(output_dir / "iv_percentile_heatmap.png", dpi=140)
+    plt.close(fig)
+
+
+def plot_volatility_cone(daily_rows, output_dir):
+    """
+    Plot Volatility Cone: IV distribution vs current IV for each symbol (35 DTE).
+    """
+    if not daily_rows:
+        return
+    
+    rows_35dte = [
+        r for r in daily_rows 
+        if r.get("tenor_bucket") == "35DTE" and r.get("atm_iv_pct") is not None
+    ]
+    if not rows_35dte:
+        return
+    
+    symbols_to_plot = sorted(list({r["symbol"] for r in rows_35dte}))
+    if not symbols_to_plot:
+        return
+    
+    num_subplots = len(symbols_to_plot)
+    num_cols = 3
+    num_rows = math.ceil(num_subplots / num_cols)
+    fig, axes = plt.subplots(num_rows, num_cols, figsize=(15, 4 * num_rows))
+    
+    # Flatten axes properly
+    if num_rows == 1 and num_cols == 1:
+        axes_flat = [axes]
+    elif num_rows == 1 or num_cols == 1:
+        axes_flat = list(axes.flat)
+    else:
+        axes_flat = list(axes.flat)
+    
+    for axis, symbol in zip(axes_flat, symbols_to_plot):
+        symbol_rows = sorted(
+            [r for r in rows_35dte if r["symbol"] == symbol],
+            key=lambda r: r.get("trade_date", "")
+        )
+        
+        if not symbol_rows or len(symbol_rows) < 20:
+            axis.text(0.5, 0.5, f"{symbol}\nInsuff data (<20d)",
+                     ha="center", va="center", fontsize=10, color="red")
+            axis.set_title(f"{symbol}", fontweight="bold")
+            axis.set_xlim(0, 1)
+            axis.set_ylim(0, 1)
+            axis.axis("off")
+            continue
+        
+        iv_values = [r.get("atm_iv_pct") for r in symbol_rows if r.get("atm_iv_pct") is not None]
+        if not iv_values or len(iv_values) < 5:
+            axis.text(0.5, 0.5, f"{symbol}\nNo IV data", ha="center", va="center", fontsize=10)
+            axis.set_title(f"{symbol}", fontweight="bold")
+            axis.axis("off")
+            continue
+        
+        iv_sorted = sorted(iv_values)
+        pcts = [
+            iv_sorted[int(0.10 * len(iv_sorted))],
+            iv_sorted[int(0.25 * len(iv_sorted))],
+            iv_sorted[int(0.50 * len(iv_sorted))],
+            iv_sorted[int(0.75 * len(iv_sorted))],
+            iv_sorted[int(0.90 * len(iv_sorted))],
+        ]
+        
+        current_iv = symbol_rows[-1].get("atm_iv_pct")
+        x_pos = 0.5
+        
+        axis.plot([x_pos] * 2, [pcts[0], pcts[4]], "b-", linewidth=2, label="10-90%ile")
+        axis.plot([x_pos] * 2, [pcts[1], pcts[3]], "g-", linewidth=4, label="25-75%ile")
+        axis.plot(x_pos, pcts[2], "ko", markersize=8, label="Median")
+        
+        if current_iv is not None:
+            axis.plot(x_pos, current_iv, "r*", markersize=20, label="Current IV")
+            pct_rank = sum(v <= current_iv for v in iv_sorted) / len(iv_sorted) * 100
+            axis.text(0.75, current_iv, f"{pct_rank:.0f}%", fontsize=9, color="red", fontweight="bold")
+        
+        axis.set_xlim(0, 1)
+        axis.set_ylim(min(iv_sorted) * 0.9, max(iv_sorted) * 1.1)
+        axis.set_xticks([])
+        axis.set_ylabel("IV (%)")
+        axis.set_title(f"{symbol} — IV Cone (35 DTE, {len(symbol_rows)}d)", fontweight="bold")
+        axis.grid(True, alpha=0.3)
+        axis.legend(fontsize=8, loc="upper left")
+    
+    # Hide unused subplots
+    for axis in axes_flat[len(symbols_to_plot):]:
+        axis.axis("off")
+    
+    fig.tight_layout()
+    fig.savefig(output_dir / "volatility_cone.png", dpi=140)
+    plt.close(fig)
+
+
+
+
 def generate_charts(capture_rows, daily_rows, output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
     plot_benchmark_comparisons(daily_rows, output_dir)
     plot_standalone(daily_rows, output_dir)
     plot_term_structure(daily_rows, output_dir)
     plot_sweep_trends(capture_rows, output_dir)
+    plot_iv_percentile_heatmap(daily_rows, output_dir)
+    plot_volatility_cone(daily_rows, output_dir)
 
 
 def display_number(value, decimals=2):
@@ -771,7 +990,12 @@ def print_latest_table(rows):
 
 
 def run(args):
-    raw_rows = read_raw_rows(args.input)
+    # Try to read from database first (always latest data), fall back to CSV
+    raw_rows = read_raw_rows_from_db()
+    if not raw_rows:
+        print("Reading from CSV file (database not available)", file=sys.stderr)
+        raw_rows = read_raw_rows(args.input)
+    
     decorated, skipped_timestamps = assign_sweeps(raw_rows, args.sweep_gap_minutes)
     deduplicated = deduplicate_rows(decorated)
     capture_rows = build_capture_summaries(

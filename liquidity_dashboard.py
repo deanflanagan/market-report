@@ -346,6 +346,7 @@ def add_history_metrics(rows):
             )
             row["iv_rank_1y"] = None
             row["iv_percentile_1y"] = None
+            row["iv_history_days"] = 0  # Track available history for display
             index = date_indexes[row["trade_date"]]
             window_dates = dates[max(0, index - HISTORY_WINDOW + 1) : index + 1]
             window = [
@@ -356,18 +357,30 @@ def add_history_metrics(rows):
             current_iv = (
                 number(row.get("implied_volatility")) if _usable_iv_row(row) else None
             )
-            if (
-                len(window_dates) == HISTORY_WINDOW
-                and len(window) == HISTORY_WINDOW
-                and current_iv is not None
-                and current_iv > 0
-            ):
-                low, high = min(window), max(window)
-                if high > low:
-                    row["iv_rank_1y"] = (current_iv - low) / (high - low) * 100
-                row["iv_percentile_1y"] = (
-                    sum(value < current_iv for value in window) / len(window) * 100
-                )
+            row["iv_history_days"] = len(window)  # Store count for reference
+            
+            if current_iv is not None and current_iv > 0 and len(window) > 0:
+                # Full calculation when we have full history
+                if (
+                    len(window_dates) == HISTORY_WINDOW
+                    and len(window) == HISTORY_WINDOW
+                ):
+                    low, high = min(window), max(window)
+                    if high > low:
+                        row["iv_rank_1y"] = (current_iv - low) / (high - low) * 100
+                    row["iv_percentile_1y"] = (
+                        sum(value < current_iv for value in window) / len(window) * 100
+                    )
+                # Extrapolated calculation when we have partial history (minimum 20 days)
+                elif len(window) >= 20:
+                    low, high = min(window), max(window)
+                    if high > low:
+                        row["iv_rank_1y"] = (current_iv - low) / (high - low) * 100
+                    row["iv_percentile_1y"] = (
+                        sum(value < current_iv for value in window) / len(window) * 100
+                    )
+                    # Mark as extrapolated by using special suffix in display
+                    # (market_brief.py will show this differently)
 
 
 def calculate_watchlist_rows(rows, credit_divergence_pct=1.0, rates_move_pct=1.5,

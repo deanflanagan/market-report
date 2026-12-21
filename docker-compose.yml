@@ -9,9 +9,6 @@ services:
         - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-    networks:
-      default:
-        ipv4_address: 172.23.0.3
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -39,15 +36,10 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config:ro
-    networks:
-      default:
-        ipv4_address: 172.23.0.5
 
-  option-skew-hourly:
+  unified-data-collector:
     build: .
-    profiles:
-      - skew-hourly
-    command: ["python", "option_quote_collector.py", "--hourly"]
+    command: ["python", "unified_data_collector.py"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -55,35 +47,7 @@ services:
     environment:
       IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
       IBKR_PORT: ${IBKR_PORT:-7496}
-      IBKR_CLIENT_ID: ${IBKR_HOURLY_CLIENT_ID:-102}
-      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
-      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
-      IBKR_DB_HOST: postgres
-      IBKR_DB_PORT: 5432
-      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
-      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
-      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - ./data:/app/data
-    networks:
-      default:
-        ipv4_address: 172.23.0.4
-
-  watchlist-daily:
-    build: .
-    profiles:
-      - watchlist-daily
-    command: ["python", "daily_watchlist_collector.py", "--daily"]
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
-      IBKR_PORT: ${IBKR_PORT:-7496}
-      IBKR_CLIENT_ID: ${IBKR_DAILY_CLIENT_ID:-103}
+      IBKR_CLIENT_ID: ${IBKR_DATA_COLLECTOR_CLIENT_ID:-102}
       IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
       IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
       IBKR_DB_HOST: postgres
@@ -97,9 +61,6 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config:ro
-    networks:
-      default:
-        ipv4_address: 172.23.0.2
 
   market-brief:
     build: .
@@ -124,9 +85,31 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config:ro
-    networks:
-      default:
-        ipv4_address: 172.23.0.6
+
+  market-brief-scheduler:
+    build: .
+    entrypoint: ["python", "market_brief_scheduler.py"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
+      IBKR_PORT: ${IBKR_PORT:-7496}
+      IBKR_CLIENT_ID: ${IBKR_SCHEDULER_CLIENT_ID:-105}
+      IBKR_CONNECT_TIMEOUT: ${IBKR_CONNECT_TIMEOUT:-10}
+      IBKR_DATABASE_ENABLED: ${IBKR_DATABASE_ENABLED:-true}
+      IBKR_DB_HOST: postgres
+      IBKR_DB_PORT: 5432
+      IBKR_DB_NAME: ${POSTGRES_DB:-ibkr}
+      IBKR_DB_USER: ${POSTGRES_USER:-ibkr}
+      IBKR_DB_PASSWORD: ${POSTGRES_PASSWORD:-ibkr_local_dev_only}
+      IBKR_WATCHLIST_EXTRA: ${IBKR_WATCHLIST_EXTRA:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config:ro
 
 volumes:
   postgres-data:
@@ -136,3 +119,5 @@ networks:
     ipam:
       config:
         - subnet: 172.23.0.0/16
+
+

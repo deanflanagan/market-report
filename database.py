@@ -211,4 +211,26 @@ def persist_rows(table_name, rows, fields, key_fields=None):
             for statement in add_columns:
                 cursor.execute(statement)
             cursor.executemany(insert, values)
+            # Create indexes for faster report queries
+            _create_indexes_if_needed(cursor, table_name, keys)
     return len(values)
+
+
+def _create_indexes_if_needed(cursor, table_name, keys):
+    """Create performance indexes for watchlist and breadth queries"""
+    # Indexes for fast lookups on (symbol, trade_date) for reports
+    if table_name in {"watchlist_daily", "breadth_daily_members"}:
+        # Index: (trade_date, symbol) for quick daily report filtering
+        index_name = f"idx_{table_name}_date_symbol"
+        create_index = sql.SQL(
+            "CREATE INDEX IF NOT EXISTS {} ON {} (trade_date DESC, symbol)"
+        ).format(sql.Identifier(index_name), sql.Identifier(table_name))
+        cursor.execute(create_index)
+    
+    # Index for skew data: (symbol, captured_at_utc) for time-series queries
+    if table_name == "option_quotes":
+        index_name = "idx_option_quotes_symbol_time"
+        create_index = sql.SQL(
+            "CREATE INDEX IF NOT EXISTS {} ON {} (symbol, captured_at_utc DESC)"
+        ).format(sql.Identifier(index_name), sql.Identifier(table_name))
+        cursor.execute(create_index)
