@@ -39,7 +39,7 @@ services:
 
   unified-data-collector:
     build: .
-    command: ["python", "unified_data_collector.py"]
+    command: ["python", "src/collectors/unified_data_collector.py"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -64,7 +64,7 @@ services:
 
   market-brief:
     build: .
-    entrypoint: ["python", "daily_report.py"]
+    entrypoint: ["python", "src/reports/daily_report.py"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,7 +88,7 @@ services:
 
   market-brief-scheduler:
     build: .
-    entrypoint: ["python", "market_brief_scheduler.py"]
+    entrypoint: ["python", "src/reports/market_brief_scheduler.py"]
     restart: unless-stopped
     depends_on:
       postgres:
@@ -119,5 +119,4 @@ networks:
     ipam:
       config:
         - subnet: 172.23.0.0/16
-
 

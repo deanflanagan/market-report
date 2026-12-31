@@ -3,7 +3,7 @@ import unittest
 from datetime import date, timedelta
 from types import SimpleNamespace
 
-from option_quote_collector import (
+from src.collectors.option_quote_collector import (
     QuoteCollector,
     new_market_data,
     parse_symbol_list,

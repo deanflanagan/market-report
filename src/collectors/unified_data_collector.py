@@ -28,7 +28,7 @@ def run_collection_once(timeout):
     try:
         # Collect options (Greeks/skew for core 6 symbols + liquidity basket)
         print(f"  → Collecting options (Greeks/skew) ...")
-        from option_quote_collector import capture_once as capture_options
+        from src.collectors.option_quote_collector import capture_once as capture_options
         capture_options(timeout, symbols=("QQQ", "SPY", "AVGO", "SOXX", "FCX", "NTR", "HYG", "LQD", "TLT", "IWM", "UUP"))
         print(f"  ✓ Options collected → data/skew_history.csv")
         
@@ -39,11 +39,11 @@ def run_collection_once(timeout):
         # Collect watchlist (market data + breadth for all symbols)
         # This includes taking snapshots for watchlist + all breadth symbols
         print(f"  → Collecting watchlist/breadth (market data)...")
-        from daily_watchlist_collector import collect_once
+        from src.collectors.daily_watchlist_collector import collect_once
         import argparse
         
         # Create minimal args object with defaults for watchlist collection
-        from connection_test import read_config
+        from src.infrastructure.connection import read_config
         _, _, _, configured_timeout = read_config()
         
         args = argparse.Namespace(
@@ -76,19 +76,19 @@ def run_collection_once(timeout):
 
 def market_is_open(dt):
     """Check if market is open (simplistic version)"""
-    from option_quote_collector import market_is_open as check_market_is_open
+    from src.collectors.option_quote_collector import market_is_open as check_market_is_open
     return check_market_is_open(dt)
 
 
 def next_hourly_session_time(dt):
     """Get next hourly session time"""
-    from option_quote_collector import next_hourly_session_time as get_next_time
+    from src.collectors.option_quote_collector import next_hourly_session_time as get_next_time
     return get_next_time(dt)
 
 
 def main():
     """Entry point"""
-    from connection_test import read_config
+    from src.infrastructure.connection import read_config
     
     # Read IBKR connection config
     try:

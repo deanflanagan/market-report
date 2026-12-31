@@ -1,4 +1,4 @@
-# Daily market & options brief
+# Daily Market & Options Brief
 
 ## Overview
 
@@ -6,7 +6,6 @@ This system generates a unified daily market and options brief with:
 - **Market snapshot table** with spot, technicals, IV rank, and stress signals
 - **All 7 analytics charts** (liquidity, breadth, skew, term structure)
 - **Options activity and positioning** from latest captures
-- **Upcoming catalysts** from local data
 - **Data freshness and quality notes**
 
 ### Data Sufficiency & Extrapolation
@@ -16,155 +15,101 @@ This system generates a unified daily market and options brief with:
 - Full calculation will be available once 252 days are recorded (~1 year of trading days)
 - Example: "65* / 72*" means extrapolated from ~60 days of history
 
-**Put skew metrics** (20-day rank/z-score) show similar extrapolation when fewer than 20 days are available.
-
 ---
 
-## Architecture (Consolidated)
+## Architecture
 
 ### Data Collection Pipeline
 
-**Unified Hourly Collector** (`unified_data_collector.py`)
+**Unified Hourly Collector** (`src/collectors/unified_data_collector.py`)
 - Runs hourly during market hours (9:30 AM - 4:00 PM ET)
 - **Options collection**: 6 symbols (QQQ, SPY, AVGO, SOXX, FCX, NTR) → Greeks/skew → `data/skew_history.csv`
 - **Watchlist collection**: Liquidity basket (IWM, HYG, LQD, TLT, UUP, SPY) + all breadth symbols from config → `data/watchlist_daily.csv` + `data/breadth_daily_members.csv`
 - Writes to PostgreSQL if `IBKR_DATABASE_ENABLED=true`
-- Uses separate API connections to avoid TWS session conflicts
 
-**Scheduled Report Generator** (`market_brief_scheduler.py`)
+**Scheduled Report Generator** (`src/reports/market_brief_scheduler.py`)
 - Runs daily at **10:00 AM ET** on trading days
 - Calls `daily_report.py` with live data collected so far
 - Generates PDF to `data/daily_market_options_brief_YYYY-MM-DD.pdf`
 
-### Data Flow
+---
 
-```
-9:30 AM - 4:00 PM ET: unified_data_collector (hourly)
-  ├─ option_quote_collector.capture_once() → skew_history.csv + PostgreSQL
-  └─ daily_watchlist_collector.collect_once() → watchlist_daily.csv + breadth_daily_members.csv + PostgreSQL
+## TWS Setup & WSL Gateway IP Configuration
 
-10:00 AM ET: market_brief_scheduler.generate_brief()
-  └─ daily_report.py
-     ├─ liquidity_dashboard.py (reads breadth_daily_members.csv)
-     ├─ analytics.py (reads skew_history.csv)
-     └─ market_brief.py (generates PDF)
+### Why We Fix the IP to a Specific Value
+
+This system connects to **TWS (Trader Workstation)** running on Windows. Because it runs in Docker containers on WSL, it must route traffic through the WSL gateway IP to reach the Windows host.
+
+The `.env` file contains:
 ```
+IBKR_HOST=172.30.32.1
+```
+
+This is a **static WSL gateway address**, not a standard Docker IP. Here's why we use a fixed IP:
+
+- **Dynamic discovery is fragile**: The WSL gateway IP can change after network restarts, Rancher updates, or VPN changes
+- **Docker containers need consistency**: Each collector service must reliably find TWS at the same address every time  
+- **Fixed IP survives resets**: Pinning to a stable gateway ensures collectors reconnect after container restarts
+- **Multiple clients**: Each Docker service uses a separate IBKR client ID but all route through the same TWS instance
+
+### How to Find & Update Your Gateway IP
+
+If WSL networking changes (Rancher update, network reset, VPN), discover the current gateway:
+
+```sh
+# Find current WSL gateway IP
+ip -4 route show default | awk '{print $3; exit}'
+```
+
+Then update `.env`:
+```sh
+# Edit .env and replace IBKR_HOST value with your gateway IP
+# Example: IBKR_HOST=172.30.32.1
+
+# Or set it temporarily in your shell
+export IBKR_HOST="$(ip -4 route show default | awk '{print $3; exit}')"
+```
+
+Verify connectivity to TWS:
+```sh
+# Test if TWS is reachable
+timeout 2 bash -c "</dev/tcp/${IBKR_HOST:-172.30.32.1}/7496" && echo "✓ TWS reachable" || echo "✗ Cannot reach TWS"
+```
+
+### Quick Start Checklist
+
+1. **Start TWS on Windows** before 9:45 a.m. ET
+   - Enable API: TWS menu → Account → API Settings  
+   - Confirm Port `7496` is active
+   
+2. **Verify `.env` has correct gateway IP**:
+   ```sh
+   cat .env | grep IBKR_HOST
+   ```
+
+3. **Add Docker container IPs to TWS Trusted IPs**:
+   - In TWS: **Account** → **API Settings** → **Trusted IPs**
+   - Add these Docker IPs (one per line):
+     - `172.23.0.2` - Unified data collector
+     - `172.23.0.3` - Report generator  
+     - `172.23.0.4` - On-demand connectors
+   - **Note**: `IBKR_HOST` (e.g., `172.30.32.1`) is where Docker *connects to* TWS, not where it listens from
+
+4. **Start the services**:
+   ```sh
+   docker compose up -d
+   ```
+
+5. **Verify collector is running**:
+   ```sh
+   docker compose logs -f unified-data-collector
+   ```
 
 ---
 
+## Operational Workflow
 
-1. Start TWS before 9:45 a.m. ET and enable its API on port `7496`. Confirm the
-   WSL gateway IP is reachable from WSL. After Rancher/WSL networking changes,
-   refresh the TWS host value in this shell:
-
-   ```sh
-   export IBKR_HOST="$(ip -4 route show default | awk '{print $3; exit}')"
-   ```
-
-2. Confirm the scheduled collectors are up and check the morning capture:
-
-   ```sh
-   docker compose ps
-   docker compose logs --tail 50 option-skew-hourly watchlist-daily
-   ```
-
-   The watchlist collector runs at 9:45 a.m. and 3:45 p.m. ET on trading days.
-   This Compose project pins TWS clients to stable Docker addresses:
-   `172.23.0.2` (scheduled watchlist), `172.23.0.4` (hourly options),
-   `172.23.0.5` (one-shot collector), and `172.23.0.6` (report-time refresh).
-   Add these client addresses to TWS API Trusted IPs. The TWS destination
-   (`IBKR_HOST`) is separate from these client addresses.
-
-   A running container is not proof of a successful capture. Check for a
-   completed options capture after TWS came online. If the scheduled run missed
-   TWS, the report command below performs its own watchlist refresh. You can
-   also take a one-shot options snapshot:
-
-   ```sh
-   docker compose run --rm --build --entrypoint python ibkr-connection-test \
-     option_quote_collector.py --once
-   ```
-
-   If they are stopped or using an old gateway IP, start/recreate them:
-
-   ```sh
-   docker compose --profile skew-hourly --profile watchlist-daily \
-     up -d --build --force-recreate option-skew-hourly watchlist-daily
-   ```
-
-3. In Copilot, invoke the workspace skill
-   [daily-market-options-brief](.github/skills/daily-market-options-brief/SKILL.md).
-   It reviews the shared Gemini catalyst chats, updates
-   [`data/catalysts.csv`](data/catalysts.csv), checks data freshness, and
-   identifies catalyst tickers needing an extra options capture. Gemini access
-   stays in Copilot; Compose only processes local files. Keep events marked
-   `unverified` unless confirmed against an authoritative source.
-
-4. For catalyst tickers outside the scheduled option set
-   (`QQQ,SPY,AVGO,SOXX,FCX,NTR`), capture their chains after TWS is available:
-
-   ```sh
-   docker compose run --rm --build --entrypoint python ibkr-connection-test \
-     option_quote_collector.py --once --symbols NKE,CRM
-   ```
-
-   Replace the example symbols with the current extras. The report workflow
-   analyzes any extra symbols captured that day automatically.
-
-5. Generate the PDF. This refreshes the 140-name watchlist/breadth data from
-   TWS, updates option analytics, and builds the report in sequence:
-
-   ```sh
-   docker compose run --rm --build market-brief
-   ```
-
-   For a premarket or offline report using only local history, skip the live
-   refresh explicitly:
-
-   ```sh
-   docker compose run --rm --build market-brief --skip-watchlist-refresh
-   ```
-
-   A failed live refresh stops the default workflow rather than silently
-   producing a report that looks current. The historical-only option records
-   the actual input dates and snapshot status in the PDF.
-
-   Output: `data/daily_market_options_brief_YYYY-MM-DD.pdf`. Check the report’s
-   freshness and quote-quality notes before relying on any figures. Model-only
-   prices are not executable quotes; the report does not place orders or give
-   position sizes. The daily watchlist/breadth snapshot is normally from the
-   previous close; options can be from the current morning capture.
-
-## Local data and tests
-
-Collectors and reports use `data/` for local CSVs, charts, catalysts, and PDFs.
-That directory is git-ignored; keep source history and generated reports local.
-
-The unified data collector and market brief scheduler run as default Compose 
-services:
-
-```sh
-# Start all services
-docker compose up -d
-
-# Or specific services
-docker compose up -d unified-data-collector market-brief-scheduler
-```
-
-Run the test suite with:
-
-```sh
-docker compose run --rm --build --entrypoint python ibkr-connection-test \
-  -m unittest discover -s tests -v
-```
-
----
-
-## Quick Reference
-
-### Ad-hoc market brief generation
-
-Run any time to build a report from local data:
+Once TWS is configured and running, generate your daily report:
 
 ```sh
 # Full report with live TWS refresh
@@ -174,9 +119,28 @@ docker compose run --rm --build market-brief
 docker compose run --rm --build market-brief --skip-watchlist-refresh
 ```
 
-### Automated hourly collection
+Output: `data/daily_market_options_brief_YYYY-MM-DD.pdf`
 
-The unified data collector runs automatically. View logs:
+**Important**: Check the report's freshness and quote-quality notes before using any figures. Model-only prices are estimates, not executable quotes. The report does not place orders or recommend position sizes.
+
+---
+
+## Local Data & Development
+
+Collectors and reports use `data/` for local CSVs, charts, and PDFs.
+That directory is git-ignored; keep source history and generated reports local.
+
+Run the test suite:
+```sh
+docker compose run --rm --build --entrypoint python ibkr-connection-test \
+  -m unittest discover -s tests -v
+```
+
+---
+
+## Quick Reference
+
+### View collector logs
 
 ```sh
 # Real-time logs
@@ -186,39 +150,25 @@ docker compose logs -f unified-data-collector
 docker compose logs --tail 50 unified-data-collector
 ```
 
-Stop/restart:
+### Manage services
 
 ```sh
-docker compose stop unified-data-collector
-docker compose start unified-data-collector
+# Start all services
+docker compose up -d
+
+# Stop services
+docker compose down
+
+# Check status
+docker compose ps
 ```
 
-### Automated market brief scheduler
-
-The scheduler auto-generates reports at 10:00 AM ET on trading days:
+### Generate ad-hoc reports
 
 ```sh
-# View scheduler logs
-docker compose logs -f market-brief-scheduler
+# With live TWS refresh
+docker compose run --rm --build market-brief
 
-# Stop scheduler
-docker compose stop market-brief-scheduler
-```
-
-**What it does:**
-- Waits for 10:00 AM ET every weekday (Mon-Fri)
-- Runs `daily_report.py` using collected data
-- Generates PDF to `data/daily_market_options_brief_YYYY-MM-DD.pdf`
-- Uses data collected by unified collector (no live TWS refresh needed)
-- Logs all activity for debugging
-
-### Data sufficiency notes
-
-When you have fewer than 252 trading days of IV history:
-- IV Rank/Percentile show with an asterisk (*) marking them as extrapolated
-- Example: "65* / 72*" = extrapolated from ~60 days of history
-- Full calculation becomes available after recording 252 trading days (~1 year)
-
-
-
+# Using local data only (premarket/offline)
+docker compose run --rm --build market-brief --skip-watchlist-refresh
 ```

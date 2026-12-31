@@ -3,3 +3,5 @@ __pycache__/
 .env
 data/*
 !data/.gitkeep
+# Allow today's reports for show & tell
+!data/daily_market_options_brief_*.pdf

@@ -16,8 +16,8 @@ matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 
-from database import persist_rows
-from signal_scanner import (
+from src.infrastructure.database import persist_rows
+from src.analytics.signal_scanner import (
     add_rolling_iv_rank,
     add_rolling_call_skew_stats,
     add_put_skew_percentile_60d,
@@ -152,7 +152,7 @@ def read_raw_rows(path):
 def read_raw_rows_from_db():
     """Read latest option quotes from PostgreSQL (option_quotes table)"""
     try:
-        from database import _connect
+        from src.infrastructure.database import _connect
     except ImportError:
         return []
     

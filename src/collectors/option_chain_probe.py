@@ -4,7 +4,7 @@ import threading
 
 from ibapi.contract import Contract
 
-from connection_test import ConnectionTest, connection_hint, read_config, wait_for_handshake
+from src.infrastructure.connection import ConnectionTest, connection_hint, read_config, wait_for_handshake
 
 
 SYMBOLS = ("QQQ", "SPY", "AVGO", "SOXX", "FCX", "NTR")

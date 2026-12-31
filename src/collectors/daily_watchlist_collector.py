@@ -15,9 +15,9 @@ from zoneinfo import ZoneInfo
 
 from ibapi.contract import Contract
 
-from connection_test import ConnectionTest, connection_hint, read_config, wait_for_handshake
-from database import persist_rows
-from option_quote_collector import market_close
+from src.infrastructure.connection import ConnectionTest, connection_hint, read_config, wait_for_handshake
+from src.infrastructure.database import persist_rows
+from src.collectors.option_quote_collector import market_close
 
 
 ET = ZoneInfo("America/New_York")
@@ -810,7 +810,7 @@ def collect_once(args):
         )
 
     breadth_history = read_csv(BREADTH_FILE)
-    from liquidity_dashboard import build_analytics, run_dashboard
+    from src.analytics.liquidity_dashboard import build_analytics, run_dashboard
 
     analytics = build_analytics(
         breadth_history,

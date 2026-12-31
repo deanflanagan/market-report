@@ -21,11 +21,11 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from liquidity_dashboard import add_history_metrics
-from signal_scanner import classify_signal
+from src.analytics.liquidity_dashboard import add_history_metrics
+from src.analytics.signal_scanner import classify_signal
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent.parent  # /app (from /app/src/reports/market_brief.py)
 DATA_DIR = ROOT / "data"
 ET = ZoneInfo("America/New_York")
 CORE_SYMBOLS = ("SPY", "QQQ", "IWM", "SOXX", "AVGO", "FCX", "NTR")

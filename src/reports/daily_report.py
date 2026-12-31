@@ -1,5 +1,6 @@
 import argparse
 import csv
+import os
 import subprocess
 import sys
 from datetime import date, datetime
@@ -37,10 +38,17 @@ def captured_extra_symbols(path, report_day):
 
 def run_workflow(skip_watchlist_refresh=False, report_day=None):
     report_day = report_day or datetime.now(ET).date()
+    
+    # Prepare environment with PYTHONPATH for subprocess calls
+    env = os.environ.copy()
+    if "PYTHONPATH" not in env:
+        env["PYTHONPATH"] = "/app"
+    
     if not skip_watchlist_refresh:
         subprocess.run(
-            [sys.executable, "daily_watchlist_collector.py", "--once"],
+            [sys.executable, "src/collectors/daily_watchlist_collector.py", "--once"],
             check=True,
+            env=env,
         )
     else:
         print(
@@ -48,12 +56,12 @@ def run_workflow(skip_watchlist_refresh=False, report_day=None):
             "and its recorded freshness/status."
         )
 
-    analytics_command = [sys.executable, "analytics.py"]
+    analytics_command = [sys.executable, "src/analytics/analytics.py"]
     extra_symbols = captured_extra_symbols(OPTION_HISTORY, report_day)
     if extra_symbols:
         analytics_command.extend(["--symbols", ",".join(extra_symbols)])
-    subprocess.run(analytics_command, check=True)
-    subprocess.run([sys.executable, "market_brief.py"], check=True)
+    subprocess.run(analytics_command, check=True, env=env)
+    subprocess.run([sys.executable, "src/reports/market_brief.py"], check=True, env=env)
 
 
 def parse_args():
@@ -84,3 +92,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

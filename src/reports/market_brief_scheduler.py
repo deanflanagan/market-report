@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Scheduled market brief generator.
-Runs at 9:45 AM ET on trading days (after watchlist collection completes).
+Runs at 10:00 AM ET on trading days (after data collection).
 Uses local data with --skip-watchlist-refresh to avoid duplicate fetches.
 """
 
@@ -23,7 +23,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent  # /app (from /app/src/reports/)
 
 
 def is_trading_day():
@@ -45,7 +45,7 @@ def generate_brief():
         result = subprocess.run(
             [
                 sys.executable,
-                str(PROJECT_ROOT / "daily_report.py"),
+                str(PROJECT_ROOT / "src/reports/daily_report.py"),
                 "--skip-watchlist-refresh"
             ],
             cwd=str(PROJECT_ROOT),
@@ -114,3 +114,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

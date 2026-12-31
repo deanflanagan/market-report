@@ -2,7 +2,7 @@ import argparse
 import csv
 from pathlib import Path
 
-from database import TABLE_KEYS, database_enabled, persist_rows
+from src.infrastructure.database import TABLE_KEYS, database_enabled, persist_rows
 
 
 CSV_TABLES = (

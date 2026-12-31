@@ -5,13 +5,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from daily_watchlist_collector import (
+from src.collectors.daily_watchlist_collector import (
     build_intraday_rows,
     next_daily_run,
     spread_pct,
     take_snapshots,
 )
-from liquidity_dashboard import (
+from src.analytics.liquidity_dashboard import (
     WATCHLIST,
     build_breadth_summaries,
     calculate_watchlist_rows,
